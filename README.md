@@ -2,6 +2,10 @@
 
 Four BLE tire sensors and A0/A1 feed Holley extended CAN at 1 Mbit/s. The Uno runs its own WiFi access point and dashboard. No router, internet service or external update server is required.
 
+## TPMS sensors
+
+This monitor is designed to work with the [Dill 1604-V TPMS sensor](https://www.discounttire.com/buy-accessories/dill-tpms-sensor/p/167005) (Discount Tire item #167005). Use one sensor per wheel and [assign each sensor's Bluetooth address](#assign-tire-sensors) in the dashboard.
+
 ## First installation
 
 1. Use Arduino IDE 2, UNO R4 Boards 1.6.0, ArduinoBLE 2.1.0 and **UNO R4 WiFi**. Use the bundled Arduino_FreeRTOS, Arduino_CAN, EEPROM, WDT, WiFiS3 and OTAUpdate. Use current ESP32-S3 connectivity firmware with filesystem and OTA support. An external CAN transceiver and correctly terminated bus are required.
