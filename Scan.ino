@@ -48,11 +48,18 @@ static void transmit(uint32_t id, float value) {
   }
 }
 
+// Spread 14 IDs across one 100 ms cycle using absolute FreeRTOS deadlines.
+constexpr int framesPerCycle=14;
+constexpr TickType_t cycleTicks=pdMS_TO_TICKS(100);
+static_assert(cycleTicks>=framesPerCycle,"CAN scheduling requires a faster tick");
+constexpr uint32_t frameOffset(int index) {
+  return index*cycleTicks/framesPerCycle;
+}
+
 static void ioTask(void *) {
   TickType_t tick=xTaskGetTickCount();
-  uint32_t analogAt=millis(), tireAt=analogAt;
-  retryAt=analogAt;
-  int frame=12;
+  retryAt=millis();
+  int frame=0;
   for (;;) {
     uint32_t now=millis();
     state.heartbeat=now;
@@ -62,16 +69,11 @@ static void ioTask(void *) {
       retryAt=now+2000;
     }
     for (auto &t:state.tires) t.expire(now);
-    if (due(now,analogAt)) {
-      analogAt=now+50;
-      for (int i=0;i<2;i++) {
-        state.volts[i]=analogRead(i ? A1:A0)*(5.0f/1023);
-        transmit(analogIds[i],state.volts[i]);
-        vTaskDelay(pdMS_TO_TICKS(1));
-      }
-    }
-    if (due(now,tireAt)) { frame=0; tireAt=now+500; }
-    if (frame<12) {
+    if (frame>=12) {
+      int i=frame-12;
+      state.volts[i]=analogRead(i ? A1:A0)*(5.0f/1023);
+      transmit(analogIds[i],state.volts[i]);
+    } else {
       int i=frame/3;
       const Wheel &w=wheels[i];
       static Tire sample;
@@ -89,9 +91,13 @@ static void ioTask(void *) {
           break;
         case 2: transmit(w.temperatureId,sample.valid ? sample.fahrenheit : 0); break;
       }
-      ++frame;
     }
-    vTaskDelayUntil(&tick,pdMS_TO_TICKS(5));
+    TickType_t spacing=frameOffset(frame+1)-frameOffset(frame);
+    frame=(frame+1)%framesPerCycle;
+    // Avoid a burst of catch-up writes after an unusually long stall.
+    TickType_t current=xTaskGetTickCount();
+    if (TickType_t(current-tick)>=spacing) tick=current;
+    vTaskDelayUntil(&tick,spacing);
   }
 }
 
