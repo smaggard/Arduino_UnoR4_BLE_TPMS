@@ -3,6 +3,7 @@
 #include <Arduino_CAN.h>
 #include <WiFiS3.h>
 #include <OTAUpdate.h>
+#include <WiFiFileSystem.h>
 #include <WDT.h>
 #include "Tires.h"
 #include "Settings.h"
@@ -19,7 +20,7 @@ static State state{};
 #include "Addresses.h"
 static WiFiServer server(80);
 static bool online;
-static uint32_t nextWifi, nextJoin, nextScan;
+static uint32_t nextWifi, nextScan;
 static bool due(uint32_t now, uint32_t when) { return int32_t(now-when) >= 0; }
 
 // Only the I/O task writes or resets CAN. Space frames without blocking BLE.
@@ -125,50 +126,19 @@ static void receiveAds() {
 #include "Web.h"
 
 static void radioTask(void *) {
-  nextWifi=nextJoin=nextScan=millis();
+  nextWifi=nextScan=millis();
   WiFi.setTimeout(100);
   for (;;) {
     receiveAds();
-    if (WIFI_NAME[0]) serve();
+    serve();
     uint32_t lastIO=state.heartbeat;
     if (uint32_t(millis()-lastIO)<1000) WDT.refresh();
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 
-// Physical maintenance mode runs before the scheduler, CAN and watchdog.
-static void updateFirmware() {
-  if (!WIFI_NAME[0] || strncmp(UPDATE_URL,"https://",8) || !UPDATE_CA[0]) {
-    Serial.println("Missing HTTPS OTA configuration"); return;
-  }
-  if (WiFi.begin(WIFI_NAME,WIFI_PASSWORD)!=WL_CONNECTED) {
-    Serial.println("OTA WiFi failed"); return;
-  }
-  OTAUpdate ota;
-  const char *path="/update.bin";
-  int rc=ota.begin(path);
-  if (!rc) rc=ota.setCACert(UPDATE_CA);
-  if (!rc) {
-    int size=ota.download(UPDATE_URL,path);
-    if (size<=0) { Serial.print("Download failed "); Serial.println(size); return; }
-    rc=ota.verify();
-  }
-  if (!rc) rc=ota.update(path);
-  Serial.print("OTA result "); Serial.println(rc);
-}
-
 void setup() {
   Serial.begin(115200);
-  pinMode(maintenancePin,INPUT_PULLUP);
-  if (digitalRead(maintenancePin)==LOW) {
-    pinMode(LED_BUILTIN,OUTPUT);
-    digitalWrite(LED_BUILTIN,HIGH);
-    // Require release to prevent an endless reflash after reboot.
-    while (digitalRead(maintenancePin)==LOW) delay(20);
-    delay(200);
-    updateFirmware();
-    for (;;) delay(1000);
-  }
   loadAddresses();
   analogReadResolution(10);
   state.watchdog=WDT.begin(5000);

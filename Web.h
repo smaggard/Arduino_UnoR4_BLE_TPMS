@@ -47,8 +47,8 @@ static const char *applyRequest(char *request,int used) {
     if (!strncasecmp(h,"Transfer-Encoding:",18)) return "400 Bad Request";
   }
   if (!custom || expected!=length || body[71]!='\n') return "400 Bad Request";
-  if (length!=72+int(strlen(EDIT_PASSWORD)) ||
-      memcmp(body+72,EDIT_PASSWORD,strlen(EDIT_PASSWORD))) return "403 Forbidden";
+  if (length!=72+int(strlen(TPMS_PASSWORD)) ||
+      memcmp(body+72,TPMS_PASSWORD,strlen(TPMS_PASSWORD))) return "403 Forbidden";
   Mapping m{};
   for (int i=0;i<4;i++) {
     if (i && body[i*18-1]!=',') return "400 Bad Request";
@@ -58,19 +58,24 @@ static const char *applyRequest(char *request,int used) {
   return saveAddresses(m) ? "200 OK" : "500 Storage Error";
 }
 
+#include "Firmware.h"
+
 static void serve() {
   uint32_t now=millis();
   if (due(now,nextWifi)) {
-    nextWifi=now+3000;
-    bool connected=WiFi.status()==WL_CONNECTED;
-    if (connected!=online) {
-      online=connected;
-      if (online) { server.begin(); Serial.println(WiFi.localIP()); }
-      else server.end();
+    nextWifi=now+10000;
+    if (online) {
+      int status=WiFi.status();
+      if (status!=WL_AP_LISTENING && status!=WL_AP_CONNECTED) {
+        server.end();
+        online=false;
+      }
     }
-    if (!online && due(now,nextJoin)) {
-      nextJoin=now+30000;
-      WiFi.begin(WIFI_NAME,WIFI_PASSWORD);
+    if (!online) {
+      WiFi.config(IPAddress(192,168,4,1));
+      int status=WiFi.beginAP(TPMS_SSID,TPMS_PASSWORD);
+      online=status==WL_AP_LISTENING || status==WL_AP_CONNECTED;
+      if (online) { server.begin(); Serial.println(WiFi.localIP()); }
     }
   }
   if (!online) return;
@@ -99,8 +104,9 @@ static void serve() {
     if (expected<=0 || expected>136 || request+used-(end+4)>=expected) break;
   }
   bool api=!strncmp(request,"GET /api HTTP/",14);
-  if (!strncmp(request,"POST /addresses HTTP/",21)) {
-    const char *status=applyRequest(request,used);
+  bool firmware=!strncmp(request,"POST /firmware HTTP/",20);
+  if (firmware || !strncmp(request,"POST /addresses HTTP/",21)) {
+    const char *status=firmware ? uploadImage(c,request,used) : applyRequest(request,used);
     c.print("HTTP/1.1 "); c.print(status);
     c.print("\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   } else if (api || !strncmp(request,"GET / HTTP/",11)) {
@@ -117,4 +123,14 @@ static void serve() {
     }
   } else c.print("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
   c.stop();
+  memset(request,0,sizeof request);
+  if (firmware && stageFirmware) {
+    stageFirmware=false;
+    vTaskDelay(pdMS_TO_TICKS(350));
+    serviceWatchdog();
+    OTAUpdate ota;
+    int result=ota.update(imagePath);
+    Serial.print("Bridge flash result ");
+    Serial.println(result);
+  }
 }

@@ -1,9 +1,4 @@
 #pragma once
-#define WIFI_NAME "your-ssid"
-#define WIFI_PASSWORD "your-passphrase"
-#define UPDATE_URL "https://example.invalid/tpms.ota"
-static const char UPDATE_CA[] = R"PEM(-----BEGIN CERTIFICATE-----
-REPLACE WITH THE HTTPS SERVER ROOT CA IN PEM FORMAT
------END CERTIFICATE-----
-)PEM";
-#define EDIT_PASSWORD "" // Set a unique 8-64 character password to enable address changes.
+// Copy to Secrets.h and change the shared WiFi/admin password before deployment.
+#define TPMS_SSID "UnoR4-TPMS"
+#define TPMS_PASSWORD "R4-Tires-4821"

@@ -1,14 +1,18 @@
 #pragma once
+// Existing station-mode WIFI_NAME / WIFI_PASSWORD values are never broadcast.
 #if __has_include("Secrets.h")
 #include "Secrets.h"
-#else
-#define WIFI_NAME ""
-#define WIFI_PASSWORD ""
-#define UPDATE_URL ""
-#define UPDATE_CA ""
 #endif
-constexpr int maintenancePin = 7;
-#ifndef EDIT_PASSWORD
-#define EDIT_PASSWORD ""
+#ifndef TPMS_SSID
+#define TPMS_SSID "UnoR4-TPMS"
 #endif
-constexpr bool allowEdit=sizeof(EDIT_PASSWORD)-1>=8 && sizeof(EDIT_PASSWORD)-1<=64;
+#ifndef TPMS_PASSWORD
+#define TPMS_PASSWORD "R4-Tires-4821"
+#endif
+constexpr bool allowEdit=true;
+constexpr bool validSetting(const char *p) {
+  for (;*p;p++) if (*p<33 || *p>126 || *p==',') return false;
+  return true;
+}
+static_assert(sizeof(TPMS_SSID)>1 && sizeof(TPMS_SSID)<=33 && validSetting(TPMS_SSID),"Invalid AP name");
+static_assert(sizeof(TPMS_PASSWORD)>=9 && sizeof(TPMS_PASSWORD)<=64 && validSetting(TPMS_PASSWORD),"Use 8-63 printable ASCII characters without commas or spaces");

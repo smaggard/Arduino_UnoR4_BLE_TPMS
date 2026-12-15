@@ -20,10 +20,17 @@ output{display:block;margin-top:10px;color:#ffca98}
 <details><summary>Bluetooth tire addresses</summary>
 <form id="editor" autocomplete="off">
 <div id="fields"></div>
-<label>Edit password<input type="password" id="key" autocomplete="off" required maxlength="64"></label>
+<label>WiFi / admin password<input type="password" id="key" autocomplete="off" required maxlength="64"></label>
 <button disabled>Save addresses</button>
 <output role="status">Loading addresses...</output>
 </form></details>
+<details><summary>Firmware update</summary>
+<form id="upgrade" autocomplete="off">
+<p>Park first and keep power on. Monitoring pauses during the update. Choose a trusted Uno R4 TPMS sketch binary.</p>
+<label>Firmware (.bin)<input type="file" id="binary" accept=".bin" required></label>
+<label>WiFi / admin password<input id="admin" type="password" maxlength="63" autocomplete="off" required></label>
+<button id="install">Upload and install</button>
+<output id="result" role="status"></output></form></details>
 <script>
 const $=s=>document.querySelector(s),names=['Left front','Right front','Left rear','Right rear'];
 const form=$('#editor'),msg=$('output'),save=$('button');
@@ -40,17 +47,43 @@ form.onsubmit=async e=>{
  try{
  const r=await fetch('/addresses',{method:'POST',headers:{'X-TPMS-Edit':'1'},body:a.join(',')+'\n'+$('#key').value,signal:AbortSignal.timeout(6000)});
  if(r.ok){fields.forEach((f,i)=>f.value=a[i]);msg.textContent='Saved. Changed wheels will wait for fresh readings.'}
- else msg.textContent=r.status===403?'Check the edit password.':r.status===500?'Storage check failed. Settings were not applied.':'Check all four addresses and the password length.';
+ else msg.textContent=r.status===403?'Check the WiFi / admin password.':r.status===500?'Storage check failed. Settings were not applied.':'Check all four addresses and the password length.';
  }catch(e){msg.textContent='Save unconfirmed. Reload to check the stored addresses.'}
  finally{$('#key').value='';save.disabled=false;fields.forEach(f=>f.readOnly=false)}
 };
+let busy=false;
+$('#upgrade').onsubmit=async e=>{
+ e.preventDefault();
+ if(busy)return;
+ const file=$('#binary').files[0],out=$('#result');
+ if(!file||!file.name.toLowerCase().endsWith('.bin')||file.size<16384||file.size>262144){
+ out.textContent='Select an exported TPMS .bin file.';return}
+ if(!confirm('Install '+file.name+' and restart the monitor? Keep power connected.'))return;
+ busy=true;$('#install').disabled=true;save.disabled=true;
+ $('#live').textContent='Maintenance';$('main').textContent='';$('footer').textContent='Monitoring paused';
+ try{
+ const bytes=new Uint8Array(await file.arrayBuffer());
+ if(!new TextDecoder('latin1').decode(bytes).includes('TPMS-UNOR4WIFI-RA4M1-v1'))throw Error('Select a compatible dashboard-update TPMS build.');
+ let crc=0xffffffff;
+ for(const b of bytes){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}
+ out.textContent='Uploading and checking firmware. Keep power on.';
+ const r=await fetch('/firmware',{method:'POST',headers:{'X-TPMS-Key':$('#admin').value,'X-TPMS-CRC':((~crc)>>>0).toString(16).padStart(8,'0')},body:bytes,signal:AbortSignal.timeout(240000)});
+ if(r.status!==202)throw Error(r.status===403?'Incorrect WiFi / admin password.':r.status===422?'Verification failed. Check the file and bridge firmware.':'Upload rejected ('+r.status+').');
+ out.textContent='File verified. Installing now. Keep power on, then reconnect to WiFi and reload after restart.';
+ }catch(err){
+ out.textContent=err.name==='Error'?err.message:'Connection lost. Installation unconfirmed. Keep power on and check the board before retrying.';
+ busy=false;$('#install').disabled=false;save.disabled=false;
+ }finally{$('#admin').value=''}
+};
 async function refresh(){
+if(busy){setTimeout(refresh,2000);return}
 try{
 const r=await fetch('/api',{signal:AbortSignal.timeout(3500),cache:'no-store'}),d=await r.json();
+if(busy){setTimeout(refresh,2000);return}
 if(!loaded){
  fields.forEach((f,i)=>{f.value=d.addresses[i];f.readOnly=!d.editable});
  save.disabled=!d.editable;$('#key').disabled=!d.editable;
- msg.textContent=d.editable?'Use AA:BB:CC:DD:EE:FF. Save only while parked.':'Editing disabled. Set EDIT_PASSWORD in Secrets.h.';
+ msg.textContent=d.editable?'Use AA:BB:CC:DD:EE:FF. Save only while parked.':'Editing disabled. Set TPMS_PASSWORD in Secrets.h.';
  loaded=true;
 }
 $('main').innerHTML=d.tires.map((t,i)=>{
