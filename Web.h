@@ -1,5 +1,5 @@
 #pragma once
-static char json[850];
+static char json[1024];
 static const char *telemetry() {
   static State s;
   taskENTER_CRITICAL();
@@ -7,7 +7,8 @@ static const char *telemetry() {
   uint32_t now=millis();
   taskEXIT_CRITICAL();
   int used=snprintf(json,sizeof json,
-    "{\"ble\":%d,\"can\":%d,\"wdt\":%d,\"errors\":%lu,\"drops\":%lu,\"starts\":%lu,\"mv\":[%d,%d],\"tires\":[",
+    "{\"editable\":%d,\"addresses\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"ble\":%d,\"can\":%d,\"wdt\":%d,\"errors\":%lu,\"drops\":%lu,\"starts\":%lu,\"mv\":[%d,%d],\"tires\":[",
+    allowEdit,activeMap.mac[0],activeMap.mac[1],activeMap.mac[2],activeMap.mac[3],
     s.scanning,s.canReady,s.watchdog,(unsigned long)s.errors,(unsigned long)s.dropped,
     (unsigned long)s.restarts,int(s.volts[0]*1000),int(s.volts[1]*1000));
   for (int i=0;i<4;i++) {
@@ -23,6 +24,38 @@ static const char *telemetry() {
   if (used<0 || size_t(used)+3>sizeof json) return "{}";
   strcpy(json+used,"]}");
   return json;
+}
+
+// POST body is four 17-byte addresses separated by commas, LF, then the password.
+static const char *applyRequest(char *request,int used) {
+  if (!allowEdit) return "403 Forbidden";
+  char *end=strstr(request,"\r\n\r\n");
+  if (!end) return "400 Bad Request";
+  *end=0;
+  char *body=end+4;
+  int length=used-int(body-request);
+  int expected=-1;
+  bool custom=false;
+  for (char *h=strtok(request,"\r\n");h;h=strtok(nullptr,"\r\n")) {
+    if (!strncasecmp(h,"Content-Length:",15)) {
+      char *tail;
+      long n=strtol(h+15,&tail,10);
+      if (*tail || expected!=-1 || n<80 || n>136) return "400 Bad Request";
+      expected=n;
+    }
+    if (!strcasecmp(h,"X-TPMS-Edit: 1")) custom=true;
+    if (!strncasecmp(h,"Transfer-Encoding:",18)) return "400 Bad Request";
+  }
+  if (!custom || expected!=length || body[71]!='\n') return "400 Bad Request";
+  if (length!=72+int(strlen(EDIT_PASSWORD)) ||
+      memcmp(body+72,EDIT_PASSWORD,strlen(EDIT_PASSWORD))) return "403 Forbidden";
+  Mapping m{};
+  for (int i=0;i<4;i++) {
+    if (i && body[i*18-1]!=',') return "400 Bad Request";
+    memcpy(m.mac[i],body+i*18,17);
+  }
+  if (!normalize(m)) return "422 Invalid Addresses";
+  return saveAddresses(m) ? "200 OK" : "500 Storage Error";
 }
 
 static void serve() {
@@ -46,22 +79,34 @@ static void serve() {
   poll=now+50;
   WiFiClient c=server.available();
   if (!c) return;
-  char request[48]={};
+  static char request[1536];
+  request[0]=0;
   uint32_t start=millis();
   int used=0;
-  while (millis()-start<300 && used<47) {
+  while (millis()-start<1200 && used<1535) {
     int count=c.available();
     if (count<=0) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
-    int n=c.read((uint8_t*)request+used,min(count,47-used));
+    int n=c.read((uint8_t*)request+used,min(count,1535-used));
     if (n<=0) break;
     used+=n;
-    if (strchr(request,'\n')) break;
+    request[used]=0;
+    char *end=strstr(request,"\r\n\r\n");
+    if (!end) continue;
+    if (strncmp(request,"POST /addresses HTTP/",21)) break;
+    int expected=0;
+    for (char *line=strstr(request,"\r\n"); line && line<end; line=strstr(line+2,"\r\n"))
+      if (!strncasecmp(line+2,"Content-Length:",15)) expected=atoi(line+17);
+    if (expected<=0 || expected>136 || request+used-(end+4)>=expected) break;
   }
   bool api=!strncmp(request,"GET /api HTTP/",14);
-  if (api || !strncmp(request,"GET / HTTP/",11)) {
+  if (!strncmp(request,"POST /addresses HTTP/",21)) {
+    const char *status=applyRequest(request,used);
+    c.print("HTTP/1.1 "); c.print(status);
+    c.print("\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  } else if (api || !strncmp(request,"GET / HTTP/",11)) {
     c.print(api?"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n":
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n");
-    c.print("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+    c.print("X-Frame-Options: DENY\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
     const char *body=api?telemetry():dashboard;
     size_t remaining=strlen(body);
     while (remaining) {

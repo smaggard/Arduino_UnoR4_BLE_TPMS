@@ -16,6 +16,7 @@ struct State {
   bool canReady, scanning, watchdog;
 };
 static State state{};
+#include "Addresses.h"
 static WiFiServer server(80);
 static bool online;
 static uint32_t nextWifi, nextJoin, nextScan;
@@ -72,8 +73,11 @@ static void ioTask(void *) {
       int i=frame/3;
       const Wheel &w=wheels[i];
       static Tire sample;
+      static uint32_t sampledRevision;
+      if (sampledRevision!=wheelRevision[i]) sample=Tire{};
       switch (frame%3) {
         case 0:
+          sampledRevision=wheelRevision[i];
           sample=state.tires[i];
           transmit(w.pressureId,sample.valid ? sample.psi : 0);
           break;
@@ -106,7 +110,7 @@ static void receiveAds() {
     if (!d) break;
     String address=d.address();
     for (int i=0;i<4;i++) {
-      if (!address.equalsIgnoreCase(wheels[i].address)) continue;
+      if (!address.equalsIgnoreCase(activeMap.mac[i])) continue;
       uint8_t data[24];
       int n=d.hasManufacturerData() && d.manufacturerDataLength()>=24
           ? d.manufacturerData(data,sizeof data) : 0;
@@ -165,6 +169,7 @@ void setup() {
     updateFirmware();
     for (;;) delay(1000);
   }
+  loadAddresses();
   analogReadResolution(10);
   state.watchdog=WDT.begin(5000);
   if (xTaskCreate(ioTask,"IO",400,nullptr,2,nullptr)==pdPASS &&

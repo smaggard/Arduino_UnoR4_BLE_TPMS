@@ -1,13 +1,21 @@
 # Uno R4 WiFi BLE tire monitor
 
-Reads four BLE sensors and A0/A1, sends Holley extended CAN frames at 1 Mbit/s and serves a local read-only dashboard. Bench-test before vehicle use. This is not a substitute for an independent pressure check.
+Reads four BLE sensors and A0/A1, sends Holley extended CAN frames at 1 Mbit/s and serves a local dashboard. Bench-test before vehicle use. This is not a substitute for an independent pressure check.
 
 ## First installation
 
 1. Use Arduino IDE 2 with Arduino UNO R4 Boards 1.6.0, ArduinoBLE 2.1.0 and the **UNO R4 WiFi** target. Use the core's bundled Arduino_FreeRTOS, Arduino_CAN, WDT, WiFiS3 and OTAUpdate. Use compatible, current ESP32-S3 connectivity firmware. An external CAN transceiver and correctly terminated bus are required.
 2. Name the sketch directory Arduino_UnoR4_BLE_TPMS and open Arduino_UnoR4_BLE_TPMS.ino. For WiFi, copy Secrets.example.h to Secrets.h and enter the SSID and password for a trusted 2.4 GHz network. Leave UPDATE_URL empty if unused. Without Secrets.h the monitor runs offline. Keep credentials and compiled images private.
-3. Check wheel addresses, CAN IDs and individual minimum pressures in Tires.h. Upload by USB. At 115200 baud the sketch prints the assigned IP on connection. It also appears in your router's client list. Open http://BOARD-IP/ on the same LAN. GET /api provides JSON with pressure and Fahrenheit in tenths and analog inputs in millivolts. HTTP is unencrypted and unauthenticated. Do not expose it to the internet.
+3. Check wheel addresses, CAN IDs and individual minimum pressures in Tires.h. Upload by USB. At 115200 baud the sketch prints the assigned IP on connection. It also appears in your router's client list. Open http://BOARD-IP/ on the same LAN. GET /api provides JSON with pressure and Fahrenheit in tenths and analog inputs in millivolts. HTTP is unencrypted and viewing is public to the LAN. Do not expose it to the internet.
 4. The dashboard polls every two seconds. BLE scanning and WiFi share one radio task. The higher-priority I/O task owns CAN and analog input. No USB connection is needed to run.
+
+## Assign tire sensors
+
+Set `#define EDIT_PASSWORD "your-own-unique-password"` in your private Secrets.h before uploading. Choose 8-64 printable ASCII characters and do not reuse your WiFi password. Existing installations without this definition stay read-only. The edit password travels over plain HTTP, so use a trusted, isolated network only.
+
+While parked, open **Bluetooth tire addresses** below the dashboard. Enter a different address for each position, enter the password and select **Save addresses**. Lowercase and hyphen separators are accepted. Save all four together when rotating tires. A successful change clears the affected readings and counters immediately. Verify the new readings against the physical wheels before driving.
+
+The board alternates checksummed EEPROM records at offsets 0 and 256. Repeated identical saves skip writes. On startup the newest valid record wins, with Tires.h as the fallback if neither is valid. To restore the original mapping, enter the addresses from Tires.h and save. A full data flash erase can remove saved settings. Reload before editing if another device has updated the mapping.
 
 ## Data contract
 
