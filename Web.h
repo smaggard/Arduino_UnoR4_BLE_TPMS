@@ -27,7 +27,7 @@ static const char *telemetry() {
 }
 
 // POST body is four 17-byte addresses separated by commas, LF, then the password.
-static const char *applyRequest(char *request,int used) {
+static const char *applyRequest(char *request,int used,bool password) {
   if (!allowEdit) return "403 Forbidden";
   char *end=strstr(request,"\r\n\r\n");
   if (!end) return "400 Bad Request";
@@ -40,15 +40,17 @@ static const char *applyRequest(char *request,int used) {
     if (!strncasecmp(h,"Content-Length:",15)) {
       char *tail;
       long n=strtol(h+15,&tail,10);
-      if (*tail || expected!=-1 || n<80 || n>136) return "400 Bad Request";
+      if (*tail || expected!=-1 || n<(password?17:80) || n>136) return "400 Bad Request";
       expected=n;
     }
     if (!strcasecmp(h,"X-TPMS-Edit: 1")) custom=true;
     if (!strncasecmp(h,"Transfer-Encoding:",18)) return "400 Bad Request";
   }
-  if (!custom || expected!=length || body[71]!='\n') return "400 Bad Request";
-  if (length!=72+int(strlen(TPMS_PASSWORD)) ||
-      memcmp(body+72,TPMS_PASSWORD,strlen(TPMS_PASSWORD))) return "403 Forbidden";
+  if (!custom || expected!=length) return "400 Bad Request";
+  if (password) return changePassword(body,length);
+  if (body[71]!='\n') return "400 Bad Request";
+  if (length!=72+int(strlen(sharedKey)) ||
+      memcmp(body+72,sharedKey,strlen(sharedKey))) return "403 Forbidden";
   Mapping m{};
   for (int i=0;i<4;i++) {
     if (i && body[i*18-1]!=',') return "400 Bad Request";
@@ -73,7 +75,7 @@ static void serve() {
     }
     if (!online) {
       WiFi.config(IPAddress(192,168,4,1));
-      int status=WiFi.beginAP(TPMS_SSID,TPMS_PASSWORD);
+      int status=WiFi.beginAP(TPMS_SSID,sharedKey);
       online=status==WL_AP_LISTENING || status==WL_AP_CONNECTED;
       if (online) { server.begin(); Serial.println(WiFi.localIP()); }
     }
@@ -97,7 +99,8 @@ static void serve() {
     request[used]=0;
     char *end=strstr(request,"\r\n\r\n");
     if (!end) continue;
-    if (strncmp(request,"POST /addresses HTTP/",21)) break;
+    if (strncmp(request,"POST /addresses HTTP/",21) &&
+        strncmp(request,"POST /password HTTP/",20)) break;
     int expected=0;
     for (char *line=strstr(request,"\r\n"); line && line<end; line=strstr(line+2,"\r\n"))
       if (!strncasecmp(line+2,"Content-Length:",15)) expected=atoi(line+17);
@@ -105,8 +108,9 @@ static void serve() {
   }
   bool api=!strncmp(request,"GET /api HTTP/",14);
   bool firmware=!strncmp(request,"POST /firmware HTTP/",20);
-  if (firmware || !strncmp(request,"POST /addresses HTTP/",21)) {
-    const char *status=firmware ? uploadImage(c,request,used) : applyRequest(request,used);
+  bool password=!strncmp(request,"POST /password HTTP/",20);
+  if (firmware || password || !strncmp(request,"POST /addresses HTTP/",21)) {
+    const char *status=firmware ? uploadImage(c,request,used) : applyRequest(request,used,password);
     c.print("HTTP/1.1 "); c.print(status);
     c.print("\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   } else if (api || !strncmp(request,"GET / HTTP/",11)) {
@@ -124,6 +128,13 @@ static void serve() {
   } else c.print("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
   c.stop();
   memset(request,0,sizeof request);
+  if (restartPending) {
+    // Let the success response leave the modem before dropping clients.
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    server.end();
+    WiFi.end();
+    NVIC_SystemReset();
+  }
   if (firmware && stageFirmware) {
     stageFirmware=false;
     vTaskDelay(pdMS_TO_TICKS(350));

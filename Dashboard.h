@@ -24,6 +24,15 @@ output{display:block;margin-top:10px;color:#ffca98}
 <button disabled>Save addresses</button>
 <output role="status">Loading addresses...</output>
 </form></details>
+<details><summary>Change WiFi / admin password</summary>
+<form id="passwordForm">
+<p>Use 8-63 printable ASCII characters without spaces or commas. Save while parked. The monitor will restart and disconnect all devices.</p>
+<label>Current password<input id="currentKey" type="password" autocomplete="current-password" required maxlength="63"></label>
+<label>New password<input id="newKey" type="password" autocomplete="new-password" required minlength="8" maxlength="63"></label>
+<label>Confirm new password<input id="repeatKey" type="password" autocomplete="new-password" required minlength="8" maxlength="63"></label>
+<button id="changeKey">Save and restart</button>
+<output id="keyResult" role="status"></output>
+</form></details>
 <details><summary>Firmware update</summary>
 <form id="upgrade" autocomplete="off">
 <p>Park first and keep power on. Monitoring pauses during the update. Choose a trusted Uno R4 TPMS sketch binary.</p>
@@ -52,6 +61,27 @@ form.onsubmit=async e=>{
  finally{$('#key').value='';save.disabled=false;fields.forEach(f=>f.readOnly=false)}
 };
 let busy=false;
+$('#passwordForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(busy)return;
+ const old=$('#currentKey').value,next=$('#newKey').value,out=$('#keyResult');
+ if(next!==$('#repeatKey').value){out.textContent='New passwords do not match.';return}
+ if(!/^[!-~]{8,63}$/.test(next)||next.includes(',')||next===old){
+ out.textContent='Choose a different password with 8-63 printable ASCII characters and no spaces or commas.';return}
+ if(!confirm('Restart the monitor and disconnect all WiFi devices?'))return;
+ busy=true;save.disabled=true;$('#changeKey').disabled=true;$('#install').disabled=true;
+ try{
+ const r=await fetch('/password',{method:'POST',headers:{'X-TPMS-Edit':'1'},body:old+'\n'+next,signal:AbortSignal.timeout(7000)});
+ if(r.ok){
+ out.textContent='Saved. Reconnect with your new password and reload 192.168.4.1. Forget the saved network if needed.';
+ $('#live').textContent='Restarting';$('main').textContent='';$('footer').textContent='Waiting for reconnection';
+ return;
+ }
+ out.textContent=r.status===403?'Incorrect current password.':r.status===500?'Storage check failed. Password not changed.':'Invalid password. Check your entries.';
+ }catch(err){out.textContent='Change unconfirmed. Check whether WiFi restarted before retrying.'}
+ finally{$('#passwordForm').reset()}
+ busy=false;save.disabled=!loaded;$('#changeKey').disabled=false;$('#install').disabled=false;
+};
 $('#upgrade').onsubmit=async e=>{
  e.preventDefault();
  if(busy)return;

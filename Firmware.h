@@ -57,7 +57,7 @@ static const char *uploadImage(WiFiClient &c,char *request,int used) {
       length=strtol(h+15,&tail,10);
       if (*tail || length<16384 || length>262144) return "413 Invalid size";
     }
-    if (!strncasecmp(h,"X-TPMS-Key: ",12)) auth=!strcmp(h+12,TPMS_PASSWORD);
+    if (!strncasecmp(h,"X-TPMS-Key: ",12)) auth=!strcmp(h+12,sharedKey);
     if (!strncasecmp(h,"X-TPMS-CRC: ",12)) {
       crc=strtoul(h+12,&tail,16);
       gotCRC=tail==h+20 && !*tail;

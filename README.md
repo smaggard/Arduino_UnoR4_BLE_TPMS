@@ -9,9 +9,15 @@ This monitor is designed to work with the [Dill 1604-V TPMS sensor](https://www.
 ## First installation
 
 1. Use Arduino IDE 2, UNO R4 Boards 1.6.0, ArduinoBLE 2.1.0 and **UNO R4 WiFi**. Use the bundled Arduino_FreeRTOS, Arduino_CAN, EEPROM, WDT, WiFiS3 and OTAUpdate. Use current ESP32-S3 connectivity firmware with filesystem and OTA support. An external CAN transceiver and correctly terminated bus are required.
-2. Name the directory Arduino_UnoR4_BLE_TPMS and open Arduino_UnoR4_BLE_TPMS.ino. The defaults are **UnoR4-TPMS** and **R4-Tires-4821**. The same password authorizes address changes and firmware installation. These defaults are public. Before vehicle use, copy Secrets.example.h to Secrets.h and replace TPMS_PASSWORD with a unique 8-63 character password using printable ASCII without spaces or commas. Optionally change TPMS_SSID. Old station credentials and EDIT_PASSWORD are ignored. Keep Secrets.h and custom binaries private.
+2. Name the directory Arduino_UnoR4_BLE_TPMS and open Arduino_UnoR4_BLE_TPMS.ino. The defaults are **UnoR4-TPMS** and **R4-Tires-4821**. The same password authorizes address changes and firmware installation. These defaults are public. Change the public password immediately using the dashboard. To customize the initial password before uploading, copy Secrets.example.h to Secrets.h and set TPMS_PASSWORD. Optionally change TPMS_SSID. Old station credentials and EDIT_PASSWORD are ignored. Keep Secrets.h and custom binaries private.
 3. Check wheel addresses, thresholds and CAN IDs in Tires.h. Install this version once using USB. Join the access point, choose to stay connected without internet, and open [http://192.168.4.1/](http://192.168.4.1/). Viewing is available to anyone on the access point. HTTP has no TLS. Anyone with the shared password can replace the firmware. Keep the network private.
 4. The dashboard polls every two seconds. GET /api returns pressure and Fahrenheit in tenths, voltages in millivolts and current wheel addresses. A single task owns WiFi and BLE. A higher-priority task handles CAN and analog input.
+
+## Change the shared password
+
+While parked, open **Change WiFi / admin password** at [192.168.4.1](http://192.168.4.1/). Enter the current password, enter the new one twice, and choose **Save and restart**. Use a unique password of 8-63 printable ASCII characters without spaces or commas. The board restarts and briefly stops monitoring. Reconnect using the new password, forgetting the previous network on your device if necessary.
+
+The same password controls WiFi, address changes and firmware installation. It is stored in plaintext in alternating, checksummed EEPROM records at offsets 512 and 768, separate from the wheel map. Keep physical access restricted. The newest valid saved password overrides the compiled default across normal restarts and compatible updates. Keep a copy in a password manager. If forgotten, USB recovery requires clearing the two password records. A full EEPROM erase also clears wheel assignments.
 
 ## Assign tire sensors
 
@@ -31,7 +37,7 @@ The decoder assumes the original manufacturer bytes 20-23, big-endian pressure a
 
 Park first. Maintain stable power. BLE reception pauses during transfer and CAN stops during flashing. Configure independent ECU timeouts. Never depend on the monitor for safety during maintenance.
 
-1. Build this version or a newer compatible version with **Sketch > Export Compiled Binary** for UNO R4 WiFi. Choose the sketch .ino.bin, not an ESP32 image, .ota, .hex or merged bootloader image. Build with the desired WiFi credentials since the new firmware replaces them. The supplied default build restores the public password.
+1. Build this version or a newer compatible version with **Sketch > Export Compiled Binary** for UNO R4 WiFi. Choose the sketch .ino.bin, not an ESP32 image, .ota, .hex or merged bootloader image. Keep the desired SSID in the build. Compatible builds preserve the saved password when EEPROM is retained.
 2. Open **Firmware update**, choose the trusted .bin, enter the shared WiFi password and select **Upload and install**. Confirm the restart. No D7 jumper is required.
 3. The board stages the raw binary on the connectivity module, reads it back, checks the stack pointer, reset vector, project marker and CRC32, then requests programming through the Uno R4 bridge. These checks detect corruption and common file mistakes, not publisher authenticity. Only install trusted builds.
 4. The browser acknowledges verification before flashing. Do not interrupt power. After the board restarts, reconnect to the access point and reload the dashboard. Verify sensor assignments, live readings and CAN output. If the browser loses contact, check the board before retrying. Keep USB recovery available.

@@ -29,10 +29,11 @@ static constexpr bool normalize(Mapping &m) {
   return true;
 }
 
-static uint32_t checksum(const Record &r) {
+template<typename T>
+static uint32_t checksum(const T &r) {
   uint32_t crc=0xffffffffU;
   const uint8_t *bytes=reinterpret_cast<const uint8_t*>(&r);
-  for (size_t i=0;i<offsetof(Record,crc);i++) {
+  for (size_t i=0;i<offsetof(T,crc);i++) {
     crc^=bytes[i];
     for (int b=0;b<8;b++) crc=(crc>>1)^((crc&1)?0xedb88320U:0);
   }

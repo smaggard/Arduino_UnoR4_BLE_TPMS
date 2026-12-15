@@ -18,6 +18,7 @@ struct State {
 };
 static State state{};
 #include "Addresses.h"
+#include "Password.h"
 static WiFiServer server(80);
 static bool online;
 static uint32_t nextWifi, nextScan;
@@ -140,6 +141,7 @@ static void radioTask(void *) {
 void setup() {
   Serial.begin(115200);
   loadAddresses();
+  loadPassword();
   analogReadResolution(10);
   state.watchdog=WDT.begin(5000);
   if (xTaskCreate(ioTask,"IO",400,nullptr,2,nullptr)==pdPASS &&
