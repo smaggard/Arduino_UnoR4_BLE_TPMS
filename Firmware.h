@@ -1,4 +1,38 @@
 #pragma once
+#include "src/ArduinoBLE/utility/GAP.h"
+
+// The radio task runs upload and verification synchronously. This deadline
+// only covers the gap between browser preparation and the upload request.
+static void finishUpdatePause() {
+  if (!updatePause) return;
+  updatePause=false;
+  Serial.println("Firmware pause ended; restoring normal BLE schedule");
+}
+static bool pauseForUpload() {
+  if (state.scanning) {
+    bool stopped=GAP.stopScanChecked();
+    state.scanning=false;
+    nextScan=millis();
+    if (!stopped) {
+      Serial.println("BLE scan stop unconfirmed; refusing upload");
+      return false;
+    }
+  }
+  updatePause=true;
+  uploadDeadline=millis()+15000;
+  Serial.println("Firmware update: BLE scanning paused");
+  return true;
+}
+static const char *prepareUpload(char *request) {
+  char *end=strstr(request,"\r\n\r\n");
+  if (!end) return "400 Incomplete";
+  *end=0;
+  bool auth=false;
+  for (char *h=strtok(request,"\r\n");h;h=strtok(nullptr,"\r\n"))
+    if (!strncasecmp(h,"X-TPMS-Key: ",12)) auth=!strcmp(h+12,sharedKey);
+  if (!auth) return "403 Forbidden";
+  return pauseForUpload() ? "204 No Content" : "503 BLE stop failed";
+}
 // The Uno R4 bridge programs a decoded RA4M1 binary from SPIFFS.
 // Its FS write/append command takes an 8-bit byte count.
 static const char imagePath[]="/tpms.bin";
@@ -66,6 +100,8 @@ static const char *uploadImage(WiFiClient &c,char *request,int used) {
   }
   if (!auth) return "403 Forbidden";
   if (!length || !gotCRC) return "400 Missing metadata";
+  // Also protect uploads from an older dashboard without a prepare request.
+  if (!updatePause && !pauseForUpload()) return "503 BLE stop failed";
   WiFiFileSystem fs;
   fs.mount(false);
   char *src=end+4;

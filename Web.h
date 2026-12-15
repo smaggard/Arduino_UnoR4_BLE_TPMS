@@ -7,9 +7,9 @@ static const char *telemetry() {
   uint32_t now=millis();
   taskEXIT_CRITICAL();
   int used=snprintf(json,sizeof json,
-    "{\"editable\":%d,\"addresses\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"ble\":%d,\"can\":%d,\"wdt\":%d,\"errors\":%lu,\"drops\":%lu,\"starts\":%lu,\"mv\":[%d,%d],\"tires\":[",
+    "{\"editable\":%d,\"addresses\":[\"%s\",\"%s\",\"%s\",\"%s\"],\"ble\":%d,\"stage\":%d,\"can\":%d,\"wdt\":%d,\"errors\":%lu,\"drops\":%lu,\"starts\":%lu,\"mv\":[%d,%d],\"tires\":[",
     allowEdit,activeMap.mac[0],activeMap.mac[1],activeMap.mac[2],activeMap.mac[3],
-    s.scanning,s.canReady,s.watchdog,(unsigned long)s.errors,(unsigned long)s.dropped,
+    s.scanning,bleReady?2:(beginAttempts?1:0),s.canReady,s.watchdog,(unsigned long)s.errors,(unsigned long)s.dropped,
     (unsigned long)s.restarts,int(s.volts[0]*1000),int(s.volts[1]*1000));
   for (int i=0;i<4;i++) {
     Tire &t=s.tires[i];
@@ -62,22 +62,36 @@ static const char *applyRequest(char *request,int used,bool password) {
 
 #include "Firmware.h"
 
+static uint32_t apStarts=0,apQueryFailures=0;
 static void serve() {
   uint32_t now=millis();
   if (due(now,nextWifi)) {
     nextWifi=now+10000;
     if (online) {
-      int status=WiFi.status();
-      if (status!=WL_AP_LISTENING && status!=WL_AP_CONNECTED) {
+      // WiFi.status() is an event code shared with station mode. A client
+      // disconnect or a failed query is not grounds to restart a working AP.
+      static unsigned misses=0;
+      IPAddress ap=WiFi.softAPIP();
+      if (ap!=IPAddress(0,0,0,0)) misses=0;
+      else { ++misses; ++apQueryFailures; }
+      if (misses>=3) {
+        misses=0;
+        Serial.println("AP address unavailable three times; restarting AP");
         server.end();
         online=false;
+        return;
       }
     }
     if (!online) {
       WiFi.config(IPAddress(192,168,4,1));
       int status=WiFi.beginAP(TPMS_SSID,sharedKey);
       online=status==WL_AP_LISTENING || status==WL_AP_CONNECTED;
-      if (online) { server.begin(); Serial.println(WiFi.localIP()); }
+      if (online) {
+        ++apStarts;
+        server.begin();
+        Serial.print("AP started: ");
+        Serial.println(WiFi.softAPIP());
+      } else Serial.println("AP start failed");
     }
   }
   if (!online) return;
@@ -109,8 +123,12 @@ static void serve() {
   bool api=!strncmp(request,"GET /api HTTP/",14);
   bool firmware=!strncmp(request,"POST /firmware HTTP/",20);
   bool password=!strncmp(request,"POST /password HTTP/",20);
-  if (firmware || password || !strncmp(request,"POST /addresses HTTP/",21)) {
-    const char *status=firmware ? uploadImage(c,request,used) : applyRequest(request,used,password);
+  bool prepare=!strncmp(request,"POST /firmware/prepare HTTP/",28);
+  if (prepare || firmware || password || !strncmp(request,"POST /addresses HTTP/",21)) {
+    if (firmware) modem.timeout(3000);
+    const char *status=prepare ? prepareUpload(request) :
+                       firmware ? uploadImage(c,request,used) : applyRequest(request,used,password);
+    if (firmware) modem.timeout(800);
     c.print("HTTP/1.1 "); c.print(status);
     c.print("\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
   } else if (api || !strncmp(request,"GET / HTTP/",11)) {
@@ -139,9 +157,13 @@ static void serve() {
     stageFirmware=false;
     vTaskDelay(pdMS_TO_TICKS(350));
     serviceWatchdog();
+    modem.timeout(MODEM_TIMEOUT);
     OTAUpdate ota;
     int result=ota.update(imagePath);
+    modem.timeout(800);
     Serial.print("Bridge flash result ");
     Serial.println(result);
   }
+  // Successful programming resets the board. All returning paths release BLE.
+  if (firmware) finishUpdatePause();
 }

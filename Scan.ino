@@ -1,5 +1,5 @@
 #include <Arduino_FreeRTOS.h>
-#include <ArduinoBLE.h>
+#include "src/ArduinoBLE/ArduinoBLE.h"
 #include <Arduino_CAN.h>
 #include <WiFiS3.h>
 #include <OTAUpdate.h>
@@ -101,19 +101,49 @@ static void ioTask(void *) {
   }
 }
 
+static uint16_t bootFlags;
+static uint8_t powerFlags;
+static bool bleReady;
+static bool updatePause;
+static uint32_t uploadDeadline;
+static unsigned beginAttempts;
 static void receiveAds() {
   if (!state.scanning) {
     if (!due(millis(),nextScan)) return;
-    if (BLE.begin() && BLE.scan(true)) state.scanning=true;
-    else {
-      BLE.end();
-      nextScan=millis()+10000;
-      Serial.println("BLE unavailable, retrying");
+    if (!bleReady && beginAttempts>=3) {
+      Serial.println("BLE.begin failed 3 times. Power-cycle the entire board.");
+      nextScan=millis()+30000;
       return;
     }
+    Serial.print("Uptime ms: "); Serial.println(millis());
+    Serial.print("ESP32-S3 bridge version: ");
+    Serial.println(WiFi.firmwareVersion());
+    // Trace controller commands during startup only, never ongoing advertisements.
+    if (Serial) BLE.debug(Serial);
+    if (!bleReady) {
+      ++beginAttempts;
+      bleReady=BLE.begin();
+      if (!bleReady) {
+        BLE.noDebug();
+        Serial.println("BLE.begin failed before scanning. Retry in 10 s.");
+        nextScan=millis()+10000;
+        return;
+      }
+      Serial.println("BLE.begin OK");
+    }
+    BLE.noDebug(); // Disable packet logging before advertisements can arrive.
+    state.scanning=BLE.scan(true);
+    if (!state.scanning) {
+      BLE.stopScan();
+      Serial.println("BLE.scan failed. Retrying scan in 10 s.");
+      nextScan=millis()+10000;
+      return;
+    }
+    Serial.println("BLE.scan OK (20 ms every 80 ms)");
   }
   // Bound each pass so a crowded BLE environment cannot starve HTTP.
-  for (int k=0;k<8;k++) {
+  uint32_t passStart=millis();
+  for (int k=0;k<8 && millis()-passStart<50;k++) {
     BLEDevice d=BLE.available();
     if (!d) break;
     String address=d.address();
@@ -133,19 +163,60 @@ static void receiveAds() {
 #include "Web.h"
 
 static void radioTask(void *) {
-  nextWifi=nextScan=millis();
-  WiFi.setTimeout(100);
+  nextWifi=millis();
+  nextScan=nextWifi+2500; // Let the WiFi bridge finish AP startup first.
+  // WiFi.setTimeout controls station association only. The default modem
+  // wait is 10 s, longer than the watchdog. Bound individual AT operations.
+  modem.begin();
+  modem.timeout(800);
+  uint32_t reportAt=millis()+1500;
+  uint32_t maxBle=0,maxWeb=0;
   for (;;) {
-    receiveAds();
+    uint32_t start=millis();
+    // Bench test only: send P in Serial Monitor for a 30-second WiFi-only comparison.
+    if (Serial.available() && Serial.read()=='P' && state.scanning) {
+      BLE.stopScan();
+      state.scanning=false;
+      nextScan=millis()+30000;
+      Serial.println("BLE paused for 30 s; test WiFi now");
+    }
+    if (updatePause && due(millis(),uploadDeadline)) finishUpdatePause();
+    if (!updatePause) receiveAds();
+    uint32_t webStart=millis();
+    if (webStart-start>maxBle) maxBle=webStart-start;
+    serviceWatchdog();
     serve();
-    uint32_t lastIO=state.heartbeat;
-    if (uint32_t(millis()-lastIO)<1000) WDT.refresh();
+    uint32_t now=millis();
+    if (now-webStart>maxWeb) maxWeb=now-webStart;
+    serviceWatchdog();
+    if (due(now,reportAt)) {
+      reportAt=now+15000;
+      if (Serial) {
+        Serial.print("Health uptime_s="); Serial.print(now/1000);
+        Serial.print(" reset0=0x"); Serial.print(powerFlags,HEX);
+        Serial.print(" reset1=0x"); Serial.print(bootFlags,HEX);
+        if (bootFlags & R_SYSTEM_RSTSR1_WDTRF_Msk) Serial.print(" WATCHDOG");
+        if (bootFlags & R_SYSTEM_RSTSR1_SWRF_Msk) Serial.print(" SOFTWARE");
+        Serial.print(" wdt_ms="); Serial.print(WDT.getTimeout());
+        Serial.print(" maxBLE_ms="); Serial.print(maxBle);
+        Serial.print(" maxWeb_ms="); Serial.print(maxWeb);
+        Serial.print(" apStarts="); Serial.print(apStarts);
+        Serial.print(" apQueryFailures="); Serial.print(apQueryFailures);
+        Serial.print(" scanning="); Serial.println(state.scanning);
+      }
+      maxBle=maxWeb=0;
+    }
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 
 void setup() {
+  powerFlags=R_SYSTEM->RSTSR0;
+  bootFlags=R_SYSTEM->RSTSR1;
+  R_SYSTEM->RSTSR0=0;
+  R_SYSTEM->RSTSR1=0;
   Serial.begin(115200);
+  Serial.println("TPMS boot");
   loadAddresses();
   loadPassword();
   analogReadResolution(10);

@@ -96,8 +96,12 @@ $('#upgrade').onsubmit=async e=>{
  if(!new TextDecoder('latin1').decode(bytes).includes('TPMS-UNOR4WIFI-RA4M1-v1'))throw Error('Select a compatible dashboard-update TPMS build.');
  let crc=0xffffffff;
  for(const b of bytes){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}
- out.textContent='Uploading and checking firmware. Keep power on.';
- const r=await fetch('/firmware',{method:'POST',headers:{'X-TPMS-Key':$('#admin').value,'X-TPMS-CRC':((~crc)>>>0).toString(16).padStart(8,'0')},body:bytes,signal:AbortSignal.timeout(240000)});
+ out.textContent='Pausing Bluetooth before upload...';
+ const key=$('#admin').value;
+ const prep=await fetch('/firmware/prepare',{method:'POST',headers:{'X-TPMS-Key':key},signal:AbortSignal.timeout(8000)});
+ if(prep.status!==204)throw Error(prep.status===403?'Incorrect WiFi / admin password.':'Could not pause Bluetooth. Upload cancelled.');
+ out.textContent='Bluetooth paused. Uploading and checking firmware. Keep power on.';
+ const r=await fetch('/firmware',{method:'POST',headers:{'X-TPMS-Key':key,'X-TPMS-CRC':((~crc)>>>0).toString(16).padStart(8,'0')},body:bytes,signal:AbortSignal.timeout(240000)});
  if(r.status!==202)throw Error(r.status===403?'Incorrect WiFi / admin password.':r.status===422?'Verification failed. Check the file and bridge firmware.':'Upload rejected ('+r.status+').');
  out.textContent='File verified. Installing now. Keep power on, then reconnect to WiFi and reload after restart.';
  }catch(err){
@@ -120,7 +124,7 @@ $('main').innerHTML=d.tires.map((t,i)=>{
 const ok=['LOW','OK'].includes(t.state);
 return '<article><section>'+names[i]+' <b class="'+t.state+'">'+t.state+'</b></section><p><strong>'+(ok?(t.psi10/10).toFixed(1):'--')+'</strong> psi<br>'+(ok?(t.f10/10).toFixed(1):'--')+' &deg;F</p><small>'+(t.count?t.age+'s ago':'No reading')+'<br>'+t.count+' packets / '+t.bad+' rejected</small></article>'
 }).join('');
-$('footer').innerHTML='A0 '+(d.mv[0]/1000).toFixed(2)+' V &nbsp; A1 '+(d.mv[1]/1000).toFixed(2)+' V<br>BLE '+(d.ble?'scanning':'offline')+' &middot; CAN '+(d.can?'initialized':'offline')+' &middot; Watchdog '+(d.wdt?'on':'off')+'<br>CAN writes failed '+d.errors+' / dropped '+d.drops+' / starts '+d.starts;
+$('footer').innerHTML='A0 '+(d.mv[0]/1000).toFixed(2)+' V &nbsp; A1 '+(d.mv[1]/1000).toFixed(2)+' V<br>BLE '+(d.ble?'scanning':d.stage===2?'scan paused or retrying':d.stage===1?'initialization failed':'starting')+' &middot; CAN '+(d.can?'initialized':'offline')+' &middot; Watchdog '+(d.wdt?'on':'off')+'<br>CAN writes failed '+d.errors+' / dropped '+d.drops+' / starts '+d.starts;
 $('#live').textContent='Live / 2s';
 }catch(e){$('#live').textContent='Offline';$('main').textContent='';$('footer').textContent='Connection lost. Readings unavailable.'}
 setTimeout(refresh,2000)}

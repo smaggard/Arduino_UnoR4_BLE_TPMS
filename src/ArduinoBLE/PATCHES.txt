@@ -1,0 +1,7 @@
+ArduinoBLE 2.1.0, vendored from https://github.com/arduino-libraries/ArduinoBLE
+See LICENSE for the LGPL terms. Modified 2026-12-15 for this Uno R4 sketch.
+Local includes are relative so the IDE can compile this source tree directly.
+utility/HCI.cpp checks a 512-byte and 25 ms budget between reads in poll().
+Keep this directory with the sketch. Do not add a second ArduinoBLE include.
+GAP.stopScanChecked() exposes the controller stop result for firmware updates.
+WiFi test: GAP.cpp requests a 20 ms active scan window every 80 ms.
