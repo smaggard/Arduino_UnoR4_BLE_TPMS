@@ -6,7 +6,11 @@
 * Publish betas from the reviewed development commit as GitHub pre-releases. Merge validated changes into main before tagging a stable release. Never move a published tag or replace an asset in place. Publish a new version for every fix.
 * Increment the major version for incompatible CAN identifiers, payloads, status meanings or storage formats. Use minor versions for compatible features and patches for compatible corrections. Document migration and downgrade behavior for every EEPROM change.
 
-## Build and publish
+## Publish with GitHub Actions
+
+Follow [the version tag instructions](FIRMWARE_RELEASES.md). The workflow builds the tagged source and publishes the binary and checksum automatically. Use the following steps for local checks or manual recovery.
+
+## Local build and verification
 
 1. Start with a clean checkout named Arduino_UnoR4_BLE_TPMS. Confirm Secrets.h and local credentials are absent, including ignored files. Use public defaults. Keep the included ArduinoBLE fork and license.
 2. Use Arduino CLI 1.6.0 and arduino:renesas_uno@1.6.0. From the parent directory run the following commands in PowerShell, substituting the version.
@@ -19,7 +23,7 @@
        "$((Get-FileHash $file -Algorithm SHA256).Hash.ToLower())  $file" | Set-Content SHA256SUMS.txt -Encoding ascii
 
 3. Check the sketch binary contains the board marker, fits flash and passes the dashboard upload simulation. Review memory use and warnings. Record the core, bridge version, changes, limitations and test results.
-4. Tag the exact source commit. Attach the raw .bin and SHA256SUMS.txt to GitHub Releases. Download the published assets and compare the SHA-256 hash. The checksum detects corruption and does not authenticate a publisher. Distribute only through trusted channels.
+4. Push the version tag as described above. Inspect the published assets and release notes. Confirm the downloaded binary matches the published checksum.
 
 ## Hardware gates for stable releases
 
