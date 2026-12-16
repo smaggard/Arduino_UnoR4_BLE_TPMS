@@ -1,0 +1,141 @@
+name: Publish main beta 2
+on:
+  push:
+    branches: ['publish/v0.1.0-beta.2']
+permissions:
+  contents: read
+
+concurrency:
+  group: tpms-beta2-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      variant: ${{ steps.meta.outputs.variant }}
+      commit: ${{ steps.meta.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3320aac10321f3c1513337d848fda9a5339057c2
+          path: Arduino_UnoR4_BLE_TPMS
+          persist-credentials: false
+      - name: Check tag and identify sketch
+        id: meta
+        working-directory: Arduino_UnoR4_BLE_TPMS
+        run: |
+          set -euo pipefail
+          version=v0.1.0-beta.2
+          test "$(git rev-parse HEAD)" = "3320aac10321f3c1513337d848fda9a5339057c2"
+          if [[ -n "$(find . -iname secrets.h -print -quit)" ]]; then
+            echo "::error::Private Secrets.h must never be included in a release"
+            exit 1
+          fi
+          variant=dashboard
+          if [[ ! -f Arduino_UnoR4_BLE_TPMS.ino ]]; then
+            test -f Scan.ino && test ! -f Firmware.h || exit 1
+            variant=legacy
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db # v2.1.0
+        with:
+          version: '1.6.0'
+      - name: Compile the tagged Uno R4 WiFi sketch
+        env:
+          VARIANT: ${{ steps.meta.outputs.variant }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          arduino-cli core update-index
+          arduino-cli core install arduino:renesas_uno@1.6.0
+          sketch=Arduino_UnoR4_BLE_TPMS
+          if [[ "$VARIANT" == legacy ]]; then
+            arduino-cli lib install ArduinoBLE@2.1.0
+            mv "$sketch" Scan
+            sketch=Scan
+          else
+            test -f "$sketch/src/ArduinoBLE/utility/HCI.cpp"
+          fi
+          arduino-cli compile --fqbn arduino:renesas_uno:unor4wifi --output-dir "$PWD/build" "$sketch"
+          mkdir dist
+          file="TPMS-UnoR4-WiFi-$VERSION.bin"
+          cp "build/$sketch.ino.bin" "dist/$file"
+          cd dist
+          python3 - "$file" "$VARIANT" <<'PY'
+          import pathlib, struct, sys
+          image = pathlib.Path(sys.argv[1]).read_bytes()
+          if not 16384 <= len(image) <= 262144:
+              sys.exit("Invalid firmware size")
+          sp, reset = struct.unpack_from("<II", image)
+          if not (0x20000000 < sp <= 0x20008000 and sp % 8 == 0 and 0x100 <= reset < len(image) and reset & 1):
+              sys.exit("Invalid RA4M1 vector table")
+          if sys.argv[2] == "dashboard" and b"TPMS-UNOR4WIFI-RA4M1-v1" not in image:
+              sys.exit("Missing dashboard OTA marker")
+          PY
+          sha256sum "$file" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: github.repository == 'smaggard/Arduino_UnoR4_BLE_TPMS' && github.event.created == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware
+          path: dist
+      - name: Verify tag, attach assets and publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          VARIANT: ${{ needs.build.outputs.variant }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          file="TPMS-UnoR4-WiFi-$VERSION.bin"
+          test "$VERSION" = "v0.1.0-beta.2"
+          test "$COMMIT" = "3320aac10321f3c1513337d848fda9a5339057c2"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$COMMIT"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release already exists. Review any draft or use a new tag."
+            exit 1
+          fi
+          sha256sum -c SHA256SUMS.txt
+          if [[ "$VARIANT" == dashboard ]]; then
+            echo "Dashboard firmware for Uno R4 WiFi. Use USB for first installation. Change the default password. Park and maintain stable power during updates." > notes.md
+          else
+            echo "Legacy Uno R4 WiFi sketch for USB installation only. This build has no WiFi dashboard or OTA support." > notes.md
+          fi
+          echo >> notes.md
+          echo "Source commit $COMMIT. Built with Arduino CLI 1.6.0 and UNO R4 Boards 1.6.0. Verify the binary against SHA256SUMS.txt before installing." >> notes.md
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+            echo "Pre-release for bench testing. Verify sensor readings and CAN behavior before vehicle use." >> notes.md
+          fi
+          echo "First dashboard release from main. Firmware sources match beta.1. This release adds the automated build workflow and updated publishing instructions. If BLE fails after a warm restart, fully power-cycle after flashing completes." >> notes.md
+          gh release create "$VERSION" --target "$COMMIT" --draft "${flags[@]}" --title "Uno R4 WiFi TPMS $VERSION" --notes-file notes.md "$file" SHA256SUMS.txt
+          release_id=$(gh release view "$VERSION" --json databaseId --jq .databaseId)
+          for asset in "$file" SHA256SUMS.txt; do
+            digest=$(gh api "repos/$GH_REPO/releases/$release_id/assets" --jq ".[] | select(.name == \"$asset\") | .digest")
+            test "$digest" = "sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+          done
+          gh release edit "$VERSION" --draft=false "${flags[@]}"
+          gh release view "$VERSION" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
