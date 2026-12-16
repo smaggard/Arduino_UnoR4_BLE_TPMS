@@ -1,0 +1,6 @@
+Secrets.h
+build/
+*.bin
+*.ota
+*.lzss
+

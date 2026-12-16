@@ -1,202 +1,231 @@
-/*
-  TPMS CAN Sender
-  This application scan BLE for the known TPMS sensors, 
-  converts their values and sends them accross the CAN bus
-  for use on a Holley Terminator X or Dominator as CAN expansion
-  modules. 
-*/
 #include <Arduino_FreeRTOS.h>
-#include <ArduinoBLE.h>
+#include "src/ArduinoBLE/ArduinoBLE.h"
 #include <Arduino_CAN.h>
-#include <tuple>
-#include <Arduino.h>
+#include <WiFiS3.h>
+#include <OTAUpdate.h>
+#include <WiFiFileSystem.h>
+#include <WDT.h>
+#include "Tires.h"
+#include "Settings.h"
+#include "Dashboard.h"
 
-String LFTireAddress = "98:58:8A:18:65:44";
-String RFTireAddress = "98:58:8A:18:61:05";
-String LRTireAddress = "98:58:8A:18:64:F1";
-String RRTireAddress = "98:58:8A:18:61:35";
+struct State {
+  Tire tires[4];
+  float volts[2];
+  uint32_t errors, dropped, restarts;
+  volatile uint32_t heartbeat;
+  bool canReady, scanning, watchdog;
+};
+static State state{};
+#include "Addresses.h"
+#include "Password.h"
+static WiFiServer server(80);
+static bool online;
+static uint32_t nextWifi, nextScan;
+static bool due(uint32_t now, uint32_t when) { return int32_t(now-when) >= 0; }
 
-String tireAddresses[] = { LFTireAddress, RFTireAddress, LRTireAddress, RRTireAddress };
-
-void floatToHexArray(float value, unsigned char *hexArray) {
-  // Function to convert float values to hex arrays to be sent as a CAN message.
-  memcpy(hexArray, &value, sizeof(float));
-  std::swap(hexArray[0], hexArray[3]);
-  std::swap(hexArray[1], hexArray[2]);
-}
-
-void sendCANMsg(float value, uint32_t canId) {
-  // Function to send CAN Messages containing the float value provided
-  // on the CAN ID provided.
-  unsigned char hexArray[4];
-  floatToHexArray(value, hexArray);
-  CanMsg const msg(CanExtendedId(canId), sizeof(hexArray), hexArray);
-  int const rc = CAN.write(msg);
-  if (rc <= 0) {
-    CAN.end();
-    CAN.begin(CanBitRate::BR_1000k);
+// Only the I/O task writes or resets CAN. Space frames without blocking BLE.
+static uint32_t retryAt;
+static unsigned failures;
+static void transmit(uint32_t id, float value) {
+  if (!state.canReady) { ++state.dropped; return; }
+  static_assert(sizeof(float)==4, "Expected binary32");
+  uint32_t bits;
+  memcpy(&bits, &value, 4);
+  uint8_t data[] = {uint8_t(bits>>24),uint8_t(bits>>16),uint8_t(bits>>8),uint8_t(bits)};
+  CanMsg msg(CanExtendedId(id),4,data);
+  for (int attempt=0; attempt<2; ++attempt) {
+    if (CAN.write(msg)>0) { failures=0; return; }
+    ++state.errors;
+    vTaskDelay(pdMS_TO_TICKS(1));
   }
-  //Serial.println(rc);
-  delay(5);
+  ++state.dropped;
+  if (++failures>=3) {
+    CAN.end();
+    state.canReady=false;
+    retryAt=millis()+1000;
+    failures=0;
+  }
 }
 
-std::tuple<float, float, int> processBLEDevice(BLEDevice peripheral) {
-  // Function to process the devices found during scan and pull the proper
-  // values from the Manufacturer data.
-  if (peripheral.hasManufacturerData()) {
-    int ManuDataLen = peripheral.manufacturerDataLength();
-    uint8_t manuDataBuffer[ManuDataLen];
-    int status = 1;
-    // retrieve the data.... using manufacturerData etc.
-    if (peripheral.manufacturerData(manuDataBuffer, ManuDataLen)) {
-      float pressureInPSI = (((manuDataBuffer[20]) << 8 | manuDataBuffer[21]) / 10000.0) * 14.5037738;
-      float tempInF = ((((manuDataBuffer[22]) << 8 | manuDataBuffer[23]) / 100) * 1.8) + 32;
-      if (pressureInPSI < 30 && pressureInPSI > 0) {
-        status = 0;
-      }
-      return std::make_tuple(pressureInPSI, tempInF, status);
-    } else {
-      return std::make_tuple(0.00, 0.00, 0);
+// Spread 14 IDs across one 100 ms cycle using absolute FreeRTOS deadlines.
+constexpr int framesPerCycle=14;
+constexpr TickType_t cycleTicks=pdMS_TO_TICKS(100);
+static_assert(cycleTicks>=framesPerCycle,"CAN scheduling requires a faster tick");
+constexpr uint32_t frameOffset(int index) {
+  return index*cycleTicks/framesPerCycle;
+}
+
+static void ioTask(void *) {
+  TickType_t tick=xTaskGetTickCount();
+  retryAt=millis();
+  int frame=0;
+  for (;;) {
+    uint32_t now=millis();
+    state.heartbeat=now;
+    if (!state.canReady && due(now,retryAt)) {
+      state.canReady=CAN.begin(CanBitRate::BR_1000k);
+      ++state.restarts;
+      retryAt=now+2000;
     }
-  } else {
-    return std::make_tuple(0.00, 0.00, 0);
+    for (auto &t:state.tires) t.expire(now);
+    if (frame>=12) {
+      int i=frame-12;
+      state.volts[i]=analogRead(i ? A1:A0)*(5.0f/1023);
+      transmit(analogIds[i],state.volts[i]);
+    } else {
+      int i=frame/3;
+      const Wheel &w=wheels[i];
+      static Tire sample;
+      static uint32_t sampledRevision;
+      if (sampledRevision!=wheelRevision[i]) sample=Tire{};
+      switch (frame%3) {
+        case 0:
+          sampledRevision=wheelRevision[i];
+          sample=state.tires[i];
+          transmit(w.pressureId,sample.valid ? sample.psi : 0);
+          break;
+        case 1:
+          sample.expire(millis());
+          transmit(w.statusId,sample.healthy() ? 1 : 0);
+          break;
+        case 2: transmit(w.temperatureId,sample.valid ? sample.fahrenheit : 0); break;
+      }
+    }
+    TickType_t spacing=frameOffset(frame+1)-frameOffset(frame);
+    frame=(frame+1)%framesPerCycle;
+    // Avoid a burst of catch-up writes after an unusually long stall.
+    TickType_t current=xTaskGetTickCount();
+    if (TickType_t(current-tick)>=spacing) tick=current;
+    vTaskDelayUntil(&tick,spacing);
+  }
+}
+
+static uint16_t bootFlags;
+static uint8_t powerFlags;
+static bool bleReady;
+static bool updatePause;
+static uint32_t uploadDeadline;
+static unsigned beginAttempts;
+static void receiveAds() {
+  if (!state.scanning) {
+    if (!due(millis(),nextScan)) return;
+    if (!bleReady && beginAttempts>=3) {
+      Serial.println("BLE.begin failed 3 times. Power-cycle the entire board.");
+      nextScan=millis()+30000;
+      return;
+    }
+    Serial.print("Uptime ms: "); Serial.println(millis());
+    Serial.print("ESP32-S3 bridge version: ");
+    Serial.println(WiFi.firmwareVersion());
+    // Trace controller commands during startup only, never ongoing advertisements.
+    if (Serial) BLE.debug(Serial);
+    if (!bleReady) {
+      ++beginAttempts;
+      bleReady=BLE.begin();
+      if (!bleReady) {
+        BLE.noDebug();
+        Serial.println("BLE.begin failed before scanning. Retry in 10 s.");
+        nextScan=millis()+10000;
+        return;
+      }
+      Serial.println("BLE.begin OK");
+    }
+    BLE.noDebug(); // Disable packet logging before advertisements can arrive.
+    state.scanning=BLE.scan(true);
+    if (!state.scanning) {
+      BLE.stopScan();
+      Serial.println("BLE.scan failed. Retrying scan in 10 s.");
+      nextScan=millis()+10000;
+      return;
+    }
+    Serial.println("BLE.scan OK (20 ms every 80 ms)");
+  }
+  // Bound each pass so a crowded BLE environment cannot starve HTTP.
+  uint32_t passStart=millis();
+  for (int k=0;k<8 && millis()-passStart<50;k++) {
+    BLEDevice d=BLE.available();
+    if (!d) break;
+    String address=d.address();
+    for (int i=0;i<4;i++) {
+      if (!address.equalsIgnoreCase(activeMap.mac[i])) continue;
+      uint8_t data[24];
+      int n=d.hasManufacturerData() && d.manufacturerDataLength()>=24
+          ? d.manufacturerData(data,sizeof data) : 0;
+      taskENTER_CRITICAL();
+      state.tires[i].ingest(data,n==24 ? 24 : 0,millis(),wheels[i].minimum);
+      taskEXIT_CRITICAL();
+      break;
+    }
+  }
+}
+
+#include "Web.h"
+
+static void radioTask(void *) {
+  nextWifi=millis();
+  nextScan=nextWifi+2500; // Let the WiFi bridge finish AP startup first.
+  // WiFi.setTimeout controls station association only. The default modem
+  // wait is 10 s, longer than the watchdog. Bound individual AT operations.
+  modem.begin();
+  modem.timeout(800);
+  uint32_t reportAt=millis()+1500;
+  uint32_t maxBle=0,maxWeb=0;
+  for (;;) {
+    uint32_t start=millis();
+    // Bench test only: send P in Serial Monitor for a 30-second WiFi-only comparison.
+    if (Serial.available() && Serial.read()=='P' && state.scanning) {
+      BLE.stopScan();
+      state.scanning=false;
+      nextScan=millis()+30000;
+      Serial.println("BLE paused for 30 s; test WiFi now");
+    }
+    if (updatePause && due(millis(),uploadDeadline)) finishUpdatePause();
+    if (!updatePause) receiveAds();
+    uint32_t webStart=millis();
+    if (webStart-start>maxBle) maxBle=webStart-start;
+    serviceWatchdog();
+    serve();
+    uint32_t now=millis();
+    if (now-webStart>maxWeb) maxWeb=now-webStart;
+    serviceWatchdog();
+    if (due(now,reportAt)) {
+      reportAt=now+15000;
+      if (Serial) {
+        Serial.print("Health uptime_s="); Serial.print(now/1000);
+        Serial.print(" reset0=0x"); Serial.print(powerFlags,HEX);
+        Serial.print(" reset1=0x"); Serial.print(bootFlags,HEX);
+        if (bootFlags & R_SYSTEM_RSTSR1_WDTRF_Msk) Serial.print(" WATCHDOG");
+        if (bootFlags & R_SYSTEM_RSTSR1_SWRF_Msk) Serial.print(" SOFTWARE");
+        Serial.print(" wdt_ms="); Serial.print(WDT.getTimeout());
+        Serial.print(" maxBLE_ms="); Serial.print(maxBle);
+        Serial.print(" maxWeb_ms="); Serial.print(maxWeb);
+        Serial.print(" apStarts="); Serial.print(apStarts);
+        Serial.print(" apQueryFailures="); Serial.print(apQueryFailures);
+        Serial.print(" scanning="); Serial.println(state.scanning);
+      }
+      maxBle=maxWeb=0;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 
 void setup() {
+  powerFlags=R_SYSTEM->RSTSR0;
+  bootFlags=R_SYSTEM->RSTSR1;
+  R_SYSTEM->RSTSR0=0;
+  R_SYSTEM->RSTSR1=0;
   Serial.begin(115200);
-  while (!Serial) {
-    ;
+  Serial.println("TPMS boot");
+  loadAddresses();
+  loadPassword();
+  analogReadResolution(10);
+  state.watchdog=WDT.begin(5000);
+  if (xTaskCreate(ioTask,"IO",400,nullptr,2,nullptr)==pdPASS &&
+      xTaskCreate(radioTask,"Radio",1100,nullptr,1,nullptr)==pdPASS) {
+    vTaskStartScheduler();
   }
-
-  //Start CAN
-  if (!CAN.begin(CanBitRate::BR_1000k)) {
-    Serial.println("CAN.begin(...) failed.");
-    while (1)
-      ;
-  } else {
-    Serial.println("Can Started.");
-  }
-
-  // Start BLE
-  if (!BLE.begin()) {
-    Serial.println("starting Bluetooth® Low Energy module failed!");
-    //while (1);
-  } else {
-    Serial.println("Bluetooth Started.");
-  }
-  BLE.scan();
-
-  // Start Loops
-  auto const read_sensor = xTaskCreate(
-    ReadSensor,
-    "ReadSensor",
-    100,
-    NULL,
-    1,
-    NULL);
-  if (read_sensor != pdPASS) {
-    Serial.println(read_sensor);
-    Serial.println("Failed to create Read Sensor Loop");
-  }
-
-  auto const tpms_scanner = xTaskCreate(
-    TPMSScanner,
-    "TPMSScanner",
-    1000,
-    NULL,
-    1,
-    NULL);
-  if (tpms_scanner != pdPASS) {
-    Serial.println(tpms_scanner);
-    Serial.println("Failed to create TPMS Scanner loop");
-  }
-
-  vTaskStartScheduler();
+  Serial.println("RTOS startup failed");
+  for (;;) delay(1000);
 }
-
-
-void ReadSensor(void *parameters) {
-
-  for (;;) {
-    // Read the Amp sensor
-    int sensorValue = analogRead(A0);
-    int sensorValue2 = analogRead(A1);
-    // Convert to 5.0V scale
-    float voltage = sensorValue * (5.0 / 1023.0);
-    float voltage2 = sensorValue2 * (5.0 / 1023.0);
-    // Send Can messages
-    sendCANMsg(voltage, 0x1E202629);
-    sendCANMsg(voltage2, 0x1E206629);
-
-    // Delay 50 milliseconds
-    vTaskDelay(50 / portTICK_PERIOD_MS);
-  }
-}
-
-
-void TPMSScanner(void *parameters) {
-  // check if a peripheral has been discovered
-  // Serial.println("In TPMSSCanner");
-
-  struct Tire {
-    float pressure;
-    float temp;
-    int status;
-  };
-
-  Tire lfTire = { .pressure = 0.0, .temp = 0, .status = 1 };
-  Tire rfTire = { .pressure = 0.0, .temp = 0, .status = 1 };
-  Tire lrTire = { .pressure = 0.0, .temp = 0, .status = 1 };
-  Tire rrTire = { .pressure = 0.0, .temp = 0, .status = 1 };
-
-  for (;;) {
-    BLEDevice peripheral = BLE.available();
-    if (peripheral) {
-      String bleAddress = peripheral.address();
-      bleAddress.toUpperCase();
-      // Serial.println(bleAddress);
-      if (bleAddress == LFTireAddress) {
-        std::tuple<float, float, int> values = processBLEDevice(peripheral);
-        lfTire.pressure = std::get<0>(values);
-        lfTire.temp = std::get<1>(values);
-        lfTire.status = std::get<2>(values);
-      } else if (bleAddress == RFTireAddress) {
-        std::tuple<float, float, int> values = processBLEDevice(peripheral);
-        rfTire.pressure = std::get<0>(values);
-        rfTire.temp = std::get<1>(values);
-        rfTire.status = std::get<2>(values);
-      } else if (bleAddress == LRTireAddress) {
-        std::tuple<float, float, int> values = processBLEDevice(peripheral);
-        lrTire.pressure = std::get<0>(values);
-        lrTire.temp = std::get<1>(values);
-        lrTire.status = std::get<2>(values);
-      } else if (bleAddress == RRTireAddress) {
-        std::tuple<float, float, int> values = processBLEDevice(peripheral);
-        rrTire.pressure = std::get<0>(values);
-        rrTire.temp = std::get<1>(values);
-        rrTire.status = std::get<2>(values);
-      }
-    }
-    sendCANMsg(lfTire.pressure, 0x1E202627);
-    sendCANMsg(lfTire.status, 0x1E212627);
-    sendCANMsg(lfTire.temp, 0x1E202004);
-
-    sendCANMsg(rfTire.pressure, 0x1E206627);
-    sendCANMsg(rfTire.status, 0x1E216627);
-    sendCANMsg(rfTire.temp, 0x1E206004);
-
-    sendCANMsg(lrTire.pressure, 0x1E20A627);
-    sendCANMsg(lrTire.status, 0x1E21A627);
-    sendCANMsg(lrTire.temp, 0x1E20A004);
-
-    sendCANMsg(rrTire.pressure, 0x1E20E627);
-    sendCANMsg(rrTire.status, 0x1E21E627);
-    sendCANMsg(rrTire.temp, 0x1E20E004);
-
-    vTaskDelay(500 / portTICK_PERIOD_MS);
-  }
-}
-
-void loop() {
-}
+void loop() {}

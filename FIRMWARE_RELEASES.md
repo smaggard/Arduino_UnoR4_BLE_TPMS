@@ -2,14 +2,14 @@
 
 Push a new version tag on the exact commit you want to build. The tagged commit must contain .github/workflows/firmware.yml. Tags on older commits without the workflow do not trigger it.
 
-For the dashboard firmware, use the reviewed codex/tpms-wifi-ota commit until it has been merged into main. The original main sketch only supports USB installation. Always inspect the intended commit before tagging.
+The dashboard firmware is now on main. Check the intended commit and the hardware validation checklist in RELEASING.md before tagging.
 
 Example for a new bench build, assuming the working tree is clean and the version is unused:
 
     git fetch origin --tags
-    git log -1 origin/codex/tpms-wifi-ota
-    git tag -a v0.1.0-beta.2 origin/codex/tpms-wifi-ota -m "TPMS beta 2"
-    git push origin refs/tags/v0.1.0-beta.2
+    git log -1 origin/main
+    git tag -a v0.1.0-beta.3 origin/main -m "TPMS beta 3"
+    git push origin refs/tags/v0.1.0-beta.3
 
 * Use vX.Y.Z-beta.N or vX.Y.Z-rc.N for a GitHub pre-release. Any supported tag with a hyphen suffix is a pre-release. Use vX.Y.Z for a stable public release only after hardware validation. Do not move published tags.
 * GitHub Actions builds the tagged code for arduino:renesas_uno:unor4wifi using Arduino CLI 1.6.0 and UNO R4 Boards 1.6.0. A dashboard build uses its included BLE fork. The legacy Scan.ino layout uses ArduinoBLE 2.1.0. A tracked Secrets.h blocks publication. Keep all private credentials out of source.
